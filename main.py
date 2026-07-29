@@ -1,33 +1,126 @@
-from fastapi import FastAPI, HTTPException
+import os
+
+from dotenv import load_dotenv
+
+from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
+
 from pydantic import BaseModel
 
+from sqlalchemy import (
+    create_engine,
+    Column,
+    Integer,
+    String,
+    Float
+)
 
-# ==========================================
-# CREATE FASTAPI APP
-# ==========================================
-
-app = FastAPI()
-
-
-# ==========================================
-# CORS
-# ==========================================
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
+from sqlalchemy.orm import (
+    declarative_base,
+    sessionmaker,
+    Session
 )
 
 
 # ==========================================
-# SUBSCRIPTION MODEL
+# ENVIRONMENT VARIABLES
+# ==========================================
+
+load_dotenv()
+
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if not DATABASE_URL:
+    raise RuntimeError(
+        "DATABASE_URL is missing from .env"
+    )
+
+
+# ==========================================
+# DATABASE CONNECTION
+# ==========================================
+
+engine = create_engine(
+    DATABASE_URL,
+    pool_pre_ping=True
+)
+
+
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine
+)
+
+
+Base = declarative_base()
+
+
+# ==========================================
+# DATABASE TABLE
+# ==========================================
+
+class SubscriptionDB(Base):
+
+    __tablename__ = "subscriptions"
+
+
+    id = Column(
+        Integer,
+        primary_key=True,
+        index=True
+    )
+
+
+    service = Column(
+        String,
+        nullable=False
+    )
+
+
+    plan = Column(
+        String,
+        nullable=False
+    )
+
+
+    price = Column(
+        Float,
+        nullable=False
+    )
+
+
+    billingDate = Column(
+        String,
+        nullable=False
+    )
+
+
+# Creates the table if it doesn't exist
+Base.metadata.create_all(bind=engine)
+
+
+# ==========================================
+# DATABASE SESSION
+# ==========================================
+
+def get_db():
+
+    db = SessionLocal()
+
+    try:
+        yield db
+
+    finally:
+        db.close()
+
+
+# ==========================================
+# PYDANTIC MODEL
 # ==========================================
 
 class Subscription(BaseModel):
+
     service: str
     plan: str
     price: float
@@ -35,32 +128,24 @@ class Subscription(BaseModel):
 
 
 # ==========================================
-# TEMPORARY DATABASE
+# FASTAPI
 # ==========================================
 
-subscriptions = [
-    {
-        "id": 1,
-        "service": "Apple TV",
-        "plan": "Premium Family",
-        "price": 4.99,
-        "billingDate": "2026-07-29"
-    },
-    {
-        "id": 2,
-        "service": "Dropbox",
-        "plan": "Advanced",
-        "price": 9.99,
-        "billingDate": "2026-07-25"
-    },
-    {
-        "id": 3,
-        "service": "Amazon Prime",
-        "plan": "Standard",
-        "price": 7.49,
-        "billingDate": "2026-07-19"
-    }
-]
+app = FastAPI()
+
+
+app.add_middleware(
+    CORSMiddleware,
+
+    # Fine while developing locally
+    allow_origins=["*"],
+
+    allow_credentials=False,
+
+    allow_methods=["*"],
+
+    allow_headers=["*"]
+)
 
 
 # ==========================================
@@ -71,7 +156,8 @@ subscriptions = [
 def home():
 
     return {
-        "message": "Subscription Tracker API is running"
+        "message":
+        "Subscription Tracker API is running"
     }
 
 
@@ -80,7 +166,15 @@ def home():
 # ==========================================
 
 @app.get("/subscriptions")
-def get_subscriptions():
+def get_subscriptions(
+    db: Session = Depends(get_db)
+):
+
+    subscriptions = (
+        db.query(SubscriptionDB)
+        .order_by(SubscriptionDB.id.desc())
+        .all()
+    )
 
     return subscriptions
 
@@ -90,18 +184,30 @@ def get_subscriptions():
 # ==========================================
 
 @app.get("/subscriptions/{subscription_id}")
-def get_subscription(subscription_id: int):
+def get_subscription(
+    subscription_id: int,
+    db: Session = Depends(get_db)
+):
 
-    for subscription in subscriptions:
-
-        if subscription["id"] == subscription_id:
-            return subscription
-
-
-    raise HTTPException(
-        status_code=404,
-        detail="Subscription not found"
+    subscription = (
+        db.query(SubscriptionDB)
+        .filter(
+            SubscriptionDB.id ==
+            subscription_id
+        )
+        .first()
     )
+
+
+    if not subscription:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Subscription not found"
+        )
+
+
+    return subscription
 
 
 # ==========================================
@@ -109,27 +215,29 @@ def get_subscription(subscription_id: int):
 # ==========================================
 
 @app.post("/subscriptions", status_code=201)
-def add_subscription(subscription: Subscription):
+def add_subscription(
+    subscription: Subscription,
+    db: Session = Depends(get_db)
+):
 
-    if subscriptions:
+    new_subscription = SubscriptionDB(
 
-        new_id = max(
-            item["id"]
-            for item in subscriptions
-        ) + 1
+        service=subscription.service,
 
-    else:
+        plan=subscription.plan,
 
-        new_id = 1
+        price=subscription.price,
 
+        billingDate=subscription.billingDate
 
-    new_subscription = {
-        "id": new_id,
-        **subscription.model_dump()
-    }
+    )
 
 
-    subscriptions.append(new_subscription)
+    db.add(new_subscription)
+
+    db.commit()
+
+    db.refresh(new_subscription)
 
 
     return new_subscription
@@ -142,37 +250,51 @@ def add_subscription(subscription: Subscription):
 @app.put("/subscriptions/{subscription_id}")
 def update_subscription(
     subscription_id: int,
-    updated_subscription: Subscription
+    updated_subscription: Subscription,
+    db: Session = Depends(get_db)
 ):
 
-    for subscription in subscriptions:
-
-        if subscription["id"] == subscription_id:
-
-            subscription["service"] = (
-                updated_subscription.service
-            )
-
-            subscription["plan"] = (
-                updated_subscription.plan
-            )
-
-            subscription["price"] = (
-                updated_subscription.price
-            )
-
-            subscription["billingDate"] = (
-                updated_subscription.billingDate
-            )
-
-
-            return subscription
-
-
-    raise HTTPException(
-        status_code=404,
-        detail="Subscription not found"
+    subscription = (
+        db.query(SubscriptionDB)
+        .filter(
+            SubscriptionDB.id ==
+            subscription_id
+        )
+        .first()
     )
+
+
+    if not subscription:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Subscription not found"
+        )
+
+
+    subscription.service = (
+        updated_subscription.service
+    )
+
+    subscription.plan = (
+        updated_subscription.plan
+    )
+
+    subscription.price = (
+        updated_subscription.price
+    )
+
+    subscription.billingDate = (
+        updated_subscription.billingDate
+    )
+
+
+    db.commit()
+
+    db.refresh(subscription)
+
+
+    return subscription
 
 
 # ==========================================
@@ -180,21 +302,35 @@ def update_subscription(
 # ==========================================
 
 @app.delete("/subscriptions/{subscription_id}")
-def delete_subscription(subscription_id: int):
+def delete_subscription(
+    subscription_id: int,
+    db: Session = Depends(get_db)
+):
 
-    for subscription in subscriptions:
-
-        if subscription["id"] == subscription_id:
-
-            subscriptions.remove(subscription)
-
-            return {
-                "message":
-                "Subscription deleted successfully"
-            }
-
-
-    raise HTTPException(
-        status_code=404,
-        detail="Subscription not found"
+    subscription = (
+        db.query(SubscriptionDB)
+        .filter(
+            SubscriptionDB.id ==
+            subscription_id
+        )
+        .first()
     )
+
+
+    if not subscription:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Subscription not found"
+        )
+
+
+    db.delete(subscription)
+
+    db.commit()
+
+
+    return {
+        "message":
+        "Subscription deleted successfully"
+    }
