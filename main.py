@@ -138,7 +138,7 @@ app.add_middleware(
     CORSMiddleware,
 
     # Fine while developing locally
-    allow_origins=["*"],
+    allow_origins=["https://subscription-tracker-frontend-two.vercel.app"],
 
     allow_credentials=False,
 
